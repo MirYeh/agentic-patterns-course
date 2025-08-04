@@ -1,10 +1,10 @@
 import json
-import re
 
 from colorama import Fore
 from dotenv import load_dotenv
 from groq import Groq
 
+from agentic_patterns.tool_pattern import weather
 from agentic_patterns.tool_pattern.tool import Tool
 from agentic_patterns.tool_pattern.tool import validate_arguments
 from agentic_patterns.utils.completions import build_prompt_structure
@@ -122,9 +122,15 @@ class ReactAgent:
 
         return observations
 
+    def generate(self, messages: list) -> str:
+        return completions_create(
+            self.client, messages=messages, model=self.model
+        )
+
     def run(
         self,
         user_msg: str,
+        react_system_prompt: str = REACT_SYSTEM_PROMPT,
         max_rounds: int = 10,
     ) -> str:
         """
@@ -144,7 +150,7 @@ class ReactAgent:
         )
         if self.tools:
             self.system_prompt += (
-                "\n" + REACT_SYSTEM_PROMPT % self.add_tool_signatures()
+                "\n" + react_system_prompt % self.add_tool_signatures()
             )
 
         chat_history = ChatHistory(
@@ -161,7 +167,7 @@ class ReactAgent:
             # Run the ReAct loop for max_rounds
             for _ in range(max_rounds):
 
-                completion = completions_create(self.client, chat_history, self.model)
+                completion = self.generate(messages=chat_history)
 
                 response = extract_tag_content(str(completion), "response")
                 if response.found:
@@ -172,11 +178,65 @@ class ReactAgent:
 
                 update_chat_history(chat_history, completion, "assistant")
 
-                print(Fore.MAGENTA + f"\nThought: {thought.content[0]}")
+                if thought.found:
+                    print(Fore.MAGENTA + f"\nThought: {thought.content[0]}")
 
                 if tool_calls.found:
-                    observations = self.process_tool_calls(tool_calls.content)
-                    print(Fore.BLUE + f"\nObservations: {observations}")
-                    update_chat_history(chat_history, f"{observations}", "user")
+                    # validate tool call and call function
+                    observation = self.process_tool_calls(tool_calls.content)
+                    print(Fore.BLUE + f"\nObservation: {observation}")
+                    observation_prompt = build_prompt_structure(
+                        prompt=observation, role="user", tag="observation"
+                    )
+                    update_chat_history(chat_history, f"{observation_prompt}", "user")
 
-        return completions_create(self.client, chat_history, self.model)
+        return self.generate(messages=chat_history)
+
+
+if __name__ == "__main__":
+    agent = ReactAgent([weather.get_weather])
+
+    react_system_prompt = """You operate by running a loop with the following steps: Thought, Action, Observation.
+    You are provided with function signatures within <tools></tools> XML tags.
+    You may call one or more functions to assist with the user query. Don' make assumptions about what values to plug
+    into functions. Pay special attention to the properties 'types'. You should use those types as in a Python dict.
+
+    For each function call return a json object with function name and arguments within <tool_call></tool_call> XML tags as follows:
+
+    <tool_call>
+    {"name": <function-name>,"arguments": <args-dict>, "id": <monotonically-increasing-id>}
+    </tool_call>
+
+    Here are the available tools / actions:
+
+    <tools>
+    %s
+    </tools>
+
+    Example session:
+
+    <question>What's the current temperature in Madrid?</question>
+    <thought>I need to get the current weather in Madrid</thought>
+    <tool_call>{"name": "get_weather","arguments": {"location": "Madrid"}, "id": 0}</tool_call>
+
+    You will be called again with this:
+
+    <observation>{0: {"location": "Madrid", "degrees": 25, "metric": "Celsius"}}</observation>
+
+    You then output:
+
+    <response>The current temperature in Madrid is 25 degrees Celsius</response>
+
+    Additional constraints:
+
+    - If the user asks you something unrelated to any of the tools above, answer freely enclosing your answer with <response></response> tags.
+    """
+
+    user_prompt = "What should I wear today based on the weather in Tel Aviv?"
+
+    final_response = agent.run(user_prompt, react_system_prompt, max_rounds=3)
+    print(Fore.RESET + "\n\n")
+    print(final_response)
+
+
+    

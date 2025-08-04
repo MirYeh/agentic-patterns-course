@@ -1,10 +1,10 @@
 import json
-import re
 
 from colorama import Fore
 from dotenv import load_dotenv
 from groq import Groq
 
+from agentic_patterns.tool_pattern import weather
 from agentic_patterns.tool_pattern.tool import Tool
 from agentic_patterns.tool_pattern.tool import validate_arguments
 from agentic_patterns.utils.completions import build_prompt_structure
@@ -91,6 +91,7 @@ class ToolAgent:
             )
             print(Fore.GREEN + f"\nTool call dict: \n{validated_tool_call}")
 
+            # Tool validated, call function
             result = tool.run(**validated_tool_call["arguments"])
             print(Fore.GREEN + f"\nTool result: \n{result}")
 
@@ -99,9 +100,15 @@ class ToolAgent:
 
         return observations
 
+    def generate(self, messages: list) -> str:
+        return completions_create(
+            self.client, messages=messages, model=self.model
+        )
+
     def run(
         self,
         user_msg: str,
+        tool_system_prompt: str = TOOL_SYSTEM_PROMPT,
     ) -> str:
         """
         Handles the full process of interacting with the language model and executing a tool based on user input.
@@ -117,7 +124,7 @@ class ToolAgent:
         tool_chat_history = ChatHistory(
             [
                 build_prompt_structure(
-                    prompt=TOOL_SYSTEM_PROMPT % self.add_tool_signatures(),
+                    prompt=tool_system_prompt,
                     role="system",
                 ),
                 user_prompt,
@@ -125,15 +132,44 @@ class ToolAgent:
         )
         agent_chat_history = ChatHistory([user_prompt])
 
-        tool_call_response = completions_create(
-            self.client, messages=tool_chat_history, model=self.model
-        )
+        tool_call_response = self.generate(messages=tool_chat_history)
+        # is a tool_call required?
         tool_calls = extract_tag_content(str(tool_call_response), "tool_call")
 
         if tool_calls.found:
-            observations = self.process_tool_calls(tool_calls.content)
+            # call the tool
+            tool_response = self.process_tool_calls(tool_calls.content)
             update_chat_history(
-                agent_chat_history, f'f"Observation: {observations}"', "user"
+                agent_chat_history, f"Response: {tool_response}", "user"
             )
 
-        return completions_create(self.client, agent_chat_history, self.model)
+        return self.generate(messages=agent_chat_history)
+        
+
+if __name__ == "__main__":
+    agent = ToolAgent([weather.get_weather])
+    
+    tool_system_prompt = """
+    You are a function calling model. You are provided with function signatures within <tools></tools> XML tags.
+    You may call one or more functions to assist with the user query. Don't make assumptions about what values to plug
+    into functions. Pay special attention to the properties' types. You should use those types as in a Python dict.
+    
+    For each function call return a JSON object with function name and arguments within <tool_call></tool_call> XML tags as follows:
+    <tool_call>
+    {"name": <function-name>,"arguments": <args-dict>,  "id": <monotonically-increasing-id>}
+    </tool_call>
+
+    Here are the available tools:
+
+    <tools>
+    %s
+    </tools>
+    """
+
+    tool_system_prompt = tool_system_prompt % agent.add_tool_signatures() # function name, description and params
+
+    user_prompt = "What is the weather in Tel Aviv?"
+    
+    final_response = agent.run(user_prompt, tool_system_prompt)
+    print(Fore.RESET, "\n\n")
+    print(final_response)

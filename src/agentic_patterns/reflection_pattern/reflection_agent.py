@@ -1,3 +1,5 @@
+import os
+import datetime
 from colorama import Fore
 from dotenv import load_dotenv
 from groq import Groq
@@ -11,6 +13,34 @@ from agentic_patterns.utils.logging import fancy_step_tracker
 load_dotenv()
 
 
+    # generation_system_prompt = """
+    #     Your task is to generate the best code possible for the user's request, considering best practices and security.
+    #     Follow the language standards. Always include typing, validate the input and handle errors.
+    #     Check for types and overflow risks. Don't duplicate code. prioritize simple and readable code over complexity.
+    #     If the user provides critique, respond with a revised version of your previous coding attempt.
+    #     You must always output the revised code. Don't include any other text.
+    #     """
+    # reflection_system_prompt = """
+    #     You are tasked with generating critique and recommendations to the user's generated code.
+    #     If the user code has something wrong or something to be improved, output a list of up to 3 recommendations
+    #     and critiques that are high priority. When all high priority issues have been addressed, output this: <OK>.
+    #     Do not include code implementations.
+    #     """
+    # user_prompt = """Write a calculator Python function. The function accepts string input and returns the numeric result.
+    #     If the calculation is invalid, return an Error.
+    #     Do not support parentheses.
+
+    #     Examples:
+    #     Input: "1 + 2 ^ 3"
+    #     Output: 9
+
+    #     Input: "(1 + 2) ^ 3"
+    #     Output: 27
+
+    #     Input 1 / 0
+    #     Output: Error
+    #     """
+
 BASE_GENERATION_SYSTEM_PROMPT = """
 Your task is to Generate the best content possible for the user's request.
 If the user provides critique, respond with a revised version of your previous attempt.
@@ -20,7 +50,8 @@ You must always output the revised content.
 BASE_REFLECTION_SYSTEM_PROMPT = """
 You are tasked with generating critique and recommendations to the user's generated content.
 If the user content has something wrong or something to be improved, output a list of recommendations
-and critiques. If the user content is ok and there's nothing to change, output this: <OK>
+and critiques. When the user content is ok and there's nothing to change, output this: <OK>. Do not include the
+<OK> tag in your response otherwise.
 """
 
 
@@ -59,7 +90,7 @@ class ReflectionAgent:
         output = completions_create(self.client, history, self.model)
 
         if verbose > 0:
-            print(log_color, f"\n\n{log_title}\n\n", output)
+            print(log_color, f"{log_title}\n", output)
 
         return output
 
@@ -97,10 +128,11 @@ class ReflectionAgent:
     def run(
         self,
         user_msg: str,
-        generation_system_prompt: str = "",
-        reflection_system_prompt: str = "",
+        generation_system_prompt: str = BASE_GENERATION_SYSTEM_PROMPT,
+        reflection_system_prompt: str = BASE_REFLECTION_SYSTEM_PROMPT,
+        verbose: int = 1,
         n_steps: int = 10,
-        verbose: int = 0,
+        context_cap: int = 6,
     ) -> str:
         """
         Runs the ReflectionAgent over multiple steps, alternating between generating a response
@@ -116,9 +148,6 @@ class ReflectionAgent:
         Returns:
             str: The final generated response after all cycles are completed.
         """
-        generation_system_prompt += BASE_GENERATION_SYSTEM_PROMPT
-        reflection_system_prompt += BASE_REFLECTION_SYSTEM_PROMPT
-
         # Given the iterative nature of the Reflection Pattern, we might exhaust the LLM context (or
         # make it really slow). That's the reason I'm limitting the chat history to three messages.
         # The `FixedFirstChatHistory` is a very simple class, that creates a Queue that always keeps
@@ -129,17 +158,27 @@ class ReflectionAgent:
                 build_prompt_structure(prompt=generation_system_prompt, role="system"),
                 build_prompt_structure(prompt=user_msg, role="user"),
             ],
-            total_length=3,
+            total_length=context_cap,
         )
 
         reflection_history = FixedFirstChatHistory(
-            [build_prompt_structure(prompt=reflection_system_prompt, role="system")],
-            total_length=3,
+            [
+                build_prompt_structure(prompt=reflection_system_prompt, role="system"),
+                build_prompt_structure(prompt=user_msg, role="user"),
+            ],
+            total_length=context_cap,
         )
 
+        current_path = os.path.dirname(os.path.abspath(__file__))
+        timestamp = datetime.datetime.now().strftime("%Y_%m_%d__%H_%M_%S")
+        revisions_path = os.path.join(current_path, "revisions", timestamp)
+        if not os.path.exists(revisions_path):
+            os.makedirs(revisions_path)
+
+        print("\n", user_prompt)
+
         for step in range(n_steps):
-            if verbose > 0:
-                fancy_step_tracker(step, n_steps)
+            fancy_step_tracker(step, n_steps)
 
             # Generate the response
             generation = self.generate(generation_history, verbose=verbose)
@@ -149,11 +188,26 @@ class ReflectionAgent:
             # Reflect and critique the generation
             critique = self.reflect(reflection_history, verbose=verbose)
 
+            # save generation and critique
+            with open(f"{revisions_path}/{step}_generation.md", "w") as f:
+                f.write(generation)
+            with open(f"{revisions_path}/{step}_critique.md", "w") as f:
+                f.write(critique)
+            
+
+            if "<BAD_INPUT>" in critique:
+                # If no additional suggestions are made, stop the loop
+                print(
+                    Fore.RED,
+                    "Bad input request. Stopping the reflection loop...",
+                )
+                return '{"error": "invalid request sent"}'
+
             if "<OK>" in critique:
                 # If no additional suggestions are made, stop the loop
                 print(
                     Fore.RED,
-                    "\n\nStop Sequence found. Stopping the reflection loop ... \n\n",
+                    "Stop Sequence found. Stopping the reflection loop...",
                 )
                 break
 
@@ -161,3 +215,58 @@ class ReflectionAgent:
             update_chat_history(reflection_history, critique, "assistant")
 
         return generation
+
+
+if __name__ == "__main__":
+    agent = ReflectionAgent()
+    
+    json_output_promp = """
+    {
+    "location": "string", // location of weather to check 
+    "degrees": float, // the number representing the degrees
+    "metric": "string" // the metric, e.g. Celsius
+    }
+    Don't include any other text, only the JSON response.
+
+    Example input: What is the weather in London?
+    {"location": "London, UK", "degrees": 13, "metric": "Celsius"}
+    """
+
+    generation_system_prompt = """Answer the user's questions as best as you can.
+    Return the response in the following JSON format:
+    %s
+    """ % json_output_promp
+
+    reflection_system_prompt = """You are tasked with generating feedback to the user's generated content.
+    The generated output must follow this JSON format:
+    %s
+
+    If the user content has something wrong or something to be improved, output a list of up to 3 recommendations.
+    When the user content is ok and there's nothing to change, output this: <OK>.
+    Do not include the <OK> tag in your response otherwise.
+    Always output text, never output a JSON response.
+    If the user's location is not valid, output: <BAD_INPUT>.
+
+    Example 1: What is the weather in London?
+    {"location": "London, UK", "degrees": 13, "metric": "Celsius"}
+    <OK>
+
+    Example 2: What is the weather in INVALID_LOCATION?
+    {"location": "London, UK", "degrees": 13, "metric": "Celsius"}
+    <BAD_INPUT>
+    """ % json_output_promp
+
+    # invalid input
+    user_prompt = "What is the weather in 123456789?"
+    final_response = agent.run(user_prompt, generation_system_prompt, reflection_system_prompt, n_steps=3)
+    print(Fore.RESET, "final_response: ", final_response)
+
+    # invalid input
+    user_prompt = "What is the XYZ in Tel Aviv?"
+    final_response = agent.run(user_prompt, generation_system_prompt, reflection_system_prompt, n_steps=3)
+    print(Fore.RESET, "final_response: ", final_response)
+
+    # valid input
+    user_prompt = "What is the weather in Tel Aviv?"
+    final_response = agent.run(user_prompt, generation_system_prompt, reflection_system_prompt, n_steps=3)
+    print(Fore.RESET, "final_response: ", final_response)

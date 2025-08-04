@@ -13,7 +13,7 @@ def fancy_print(message: str) -> None:
     """
     print(Style.BRIGHT + Fore.CYAN + f"\n{'=' * 50}")
     print(Fore.MAGENTA + f"{message}")
-    print(Style.BRIGHT + Fore.CYAN + f"{'=' * 50}\n")
+    print(Style.BRIGHT + Fore.CYAN + f"{'=' * 50}\n", Style.RESET_ALL)
     time.sleep(0.5)
 
 
