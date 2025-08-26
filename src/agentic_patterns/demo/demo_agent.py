@@ -90,6 +90,22 @@ class DemoAgent:
             }
         ]
 
+    def _log_messages(self, messages: list, title: str = "MESSAGES"):
+        """
+        Log all messages being sent to the model in a readable format.
+        
+        Args:
+            messages (list): List of messages to log
+            title (str): Title for the message log section
+        """
+        print(Fore.YELLOW + f"\n📨 {title}:")
+        print(Fore.YELLOW + "-" * 50)
+        for msg in messages:
+            role = msg.get("role", "unknown")
+            content = msg.get("content", "")
+            print(Fore.YELLOW + f"{role}: {content}")
+        print(Fore.YELLOW + "-" * 50)
+
     def _request_completion(
         self,
         messages: list,
@@ -111,6 +127,9 @@ class DemoAgent:
         Returns:
             The completion response from Groq
         """
+        # Always log messages being sent to the model
+        self._log_messages(messages, f"{log_title} MESSAGES")
+        
         if use_tools:
             response = self.client.chat.completions.create(
                 model=self.model,
